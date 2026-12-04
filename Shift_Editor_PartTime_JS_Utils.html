@@ -1,0 +1,82 @@
+<script>
+  // ==========================================
+  //  [Utils] 共通ユーティリティ & フォーマッタ
+  // ==========================================
+
+  function formatDateSlash(date) {
+    const y = date.getFullYear();
+    const m = (date.getMonth() + 1).toString().padStart(2, '0');
+    const d = date.getDate().toString().padStart(2, '0');
+    return `${y}/${m}/${d}`;
+  }
+
+  function generateTimeSelect(selectedTime) {
+    let options = "";
+    for (let h = 9; h <= 21; h++) {
+      const hh = h.toString().padStart(2, '0');
+      ["00", "30"].forEach(mm => {
+        if (h === 21 && mm === "30") return;
+        const time = `${hh}:${mm}`;
+        const sel = (time === selectedTime) ? "selected" : "";
+        options += `<option value="${time}" ${sel}>${time}</option>`;
+      });
+    }
+    return options;
+  }
+
+  function formatReferenceText(text) {
+    if (!text) return "";
+    return text.replace(/\r?\n/g, "<br>");
+  }
+
+  // --- 時給表示 (SmartRates) ---
+  function displaySmartRates(text25, text26) {
+    // 依存関係: parseShiftContext, getRatesForLocation は Logic/Main からアクセス可能である前提
+    // ※今回はUtilsに関数定義を含めるか、Logicに置くか迷いますが、
+    // ここでは計算ロジックとしてここに置きます。
+    if(typeof parseShiftContext !== 'function') return;
+
+    const ctx25 = parseShiftContext(text25);
+    const ctx26 = parseShiftContext(text26);
+    const allLocs = new Set([...Object.keys(ctx25), ...Object.keys(ctx26)]);
+    
+    if (allLocs.size === 0) { document.getElementById('ref-rate').innerHTML = "---"; return; }
+    
+    let html = "";
+    allLocs.forEach(loc => {
+      const rates = getRatesForLocation(loc); 
+      let lines = "";
+      const makeLine = (label, data, ctx, color) => {
+        if (!data.found) return `<div style="font-size:11px; color:#94a3b8;">${label}: 情報なし</div>`;
+        let parts = [];
+        const showAllTime = !ctx.hasTime; 
+        const showWeek = !ctx.isHol || ctx.isWeek || (!ctx.isHol && !ctx.isWeek); 
+        const showHol  = ctx.isHol || (!ctx.isHol && !ctx.isWeek);
+        if (showWeek) {
+          let p = [];
+          if (showAllTime || ctx.am) p.push(`AM:${data.week[0]}`);
+          if (showAllTime || ctx.pm) p.push(`PM:${data.week[1]}`);
+          if (showAllTime || ctx.nt) p.push(`夜:${data.week[2]}`);
+          if (p.length > 0) parts.push(`[平] ${p.join(' / ')}`);
+        }
+        if (showHol) {
+          let p = [];
+          if (showAllTime || ctx.am) p.push(`AM:${data.hol[0]}`);
+          if (showAllTime || ctx.pm) p.push(`PM:${data.hol[1]}`);
+          if (showAllTime || ctx.nt) p.push(`夜:${data.hol[2]}`);
+          if (p.length > 0) parts.push(`[土] ${p.join(' / ')}`);
+        }
+        if (parts.length === 0) return ""; 
+        return `<div style="font-size:11px; color:${color}; margin-top:2px; line-height:1.4;"><span style="font-weight:bold">${label}</span> ${parts.join('<br><span style="visibility:hidden">' + label + '</span> ')}</div>`;
+      };
+      if (ctx25[loc]) lines += makeLine("'25", rates.d25, ctx25[loc], "#64748b");
+      if (ctx26[loc]) {
+        const style = ctx25[loc] ? "margin-top:4px; border-top:1px dotted #fecdd3; padding-top:2px;" : "";
+        const content = makeLine("'26", rates.d26, ctx26[loc], "#b91c1c");
+        if (content) lines += `<div style="${style}">${content}</div>`;
+      }
+      html += `<div style="margin-bottom:8px; border-bottom:1px dashed #e2e8f0; padding-bottom:6px;"><div style="font-weight:800; color:#334155; font-size:14px; margin-bottom:2px;">📍 ${loc}</div>${lines}</div>`;
+    });
+    document.getElementById('ref-rate').innerHTML = html;
+  }
+</script>

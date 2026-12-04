@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;700&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'M PLUS Rounded 1c', sans-serif;
+      padding: 20px;
+      background-color: #f8fafc;
+      color: #334155;
+      text-align: center;
+    }
+    h3 {
+      margin: 0 0 15px 0;
+      color: #3b82f6;
+      font-size: 18px;
+    }
+    .sheet-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: 250px;
+      overflow-y: auto;
+    }
+    .sheet-btn {
+      padding: 15px;
+      background: white;
+      border: 2px solid #cbd5e1;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 15px;
+      font-weight: 700;
+      color: #475569;
+      text-align: left;
+      transition: 0.2s;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .sheet-btn:hover {
+      border-color: #3b82f6;
+      color: #3b82f6;
+      background: #eff6ff;
+      transform: translateY(-2px);
+      box-shadow: 0 4px 6px rgba(0,0,0,0.05);
+    }
+    .icon { font-size: 18px; }
+    .loader { margin-top: 20px; font-size: 14px; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <h3>📂 編集するシートを選択</h3>
+  
+  <div id="loader" class="loader">シートを検索中...</div>
+  <div id="list-container" class="sheet-list"></div>
+
+  <script>
+    window.onload = function() {
+      google.script.run
+        .withSuccessHandler(renderList)
+        .withFailureHandler(showError)
+        .getTargetSheetsList();
+    };
+
+    function renderList(sheets) {
+      const loader = document.getElementById('loader');
+      const container = document.getElementById('list-container');
+      loader.style.display = 'none';
+
+      if (sheets.length === 0) {
+        container.innerHTML = '<div style="font-size:14px; color:#ef4444;">「(調整中)」で始まるシートが見つかりませんでした。</div>';
+        return;
+      }
+
+      sheets.forEach(sheet => {
+        const btn = document.createElement('div');
+        btn.className = 'sheet-btn';
+        
+        let icon = "📄";
+        let label = "その他";
+        if (sheet.type === 'jokin') { icon = "👨‍⚕️"; label = "常勤"; }
+        if (sheet.type === 'parttime') { icon = "🗓️"; label = "定期非常勤"; }
+
+        btn.innerHTML = `<span class="icon">${icon}</span> <span>${sheet.name}</span>`;
+        
+        // クリック時の動作
+        btn.onclick = function() {
+          btn.style.background = "#e2e8f0";
+          btn.textContent = "起動中...";
+          google.script.run
+            .withSuccessHandler(() => google.script.host.close()) // 成功したら閉じる
+            .withFailureHandler(showError)
+            .launchEditorForSheet(sheet.name);
+        };
+        
+        container.appendChild(btn);
+      });
+    }
+
+    function showError(e) {
+      alert("エラー: " + e.message);
+      document.getElementById('loader').textContent = "エラーが発生しました";
+    }
+  </script>
+</body>
+</html>

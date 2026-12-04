@@ -1,0 +1,490 @@
+<script>
+  // ==========================================
+  //  [Main] 定期非常勤エディタ (PT_Main) - 最終完成版
+  //  絶対原則：日付・各拠点・属性（祝日等）を完全に独立した行で表示
+  //  機能：タブ切り替え、無限増殖防止、時給計算連携、検索、自動遷移
+  // ==========================================
+
+  // --- グローバル変数 ---
+  var groupedLocations = {}; 
+  var doctorList = [];
+  var allDoctorList = []; 
+  var rateMaster2025 = [];
+  var rateMaster2026 = [];
+  var locationMap = {}; 
+  var currentDoctorDept = ""; 
+  var g_currentShiftText = ""; 
+  var g_originalData = null; 
+
+  // 期間ブロック管理用
+  var g_periodBlocks = []; 
+  var g_activeBlockIndex = -1;
+
+  // --- 1. 起動処理 ---
+  window.onload = function() { 
+    loadInitialData(); 
+  };
+
+  function loadInitialData() {
+    var statusEl = document.getElementById('status-msg');
+    if (statusEl) statusEl.textContent = "接続中...";
+    google.script.run
+      .withSuccessHandler(initUI)
+      .withFailureHandler(onStartError)
+      .getDoctorList();
+  }
+
+  function onStartError(e) {
+    alert("【起動エラー】\nデータの読み込みに失敗しました。\n" + e.message);
+    var statusEl = document.getElementById('status-msg');
+    if (statusEl) statusEl.textContent = "エラー";
+  }
+
+  // --- 2. 初期化処理 ---
+  function initUI(list) {
+    try {
+      if (!list) throw new Error("取得したリストが空です。");
+      allDoctorList = list;
+      renderDoctorList(list);
+
+      var targetIndex = -1;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].status !== '完了' && list[i].status !== '修正済') { 
+          targetIndex = i; 
+          break; 
+        }
+      }
+      if (targetIndex === -1 && list.length > 0) targetIndex = 0;
+      
+      if (list.length > 0) {
+        var select = document.getElementById('doctor-select');
+        if (select) {
+          select.value = list[targetIndex].rowIndex;
+          loadDoctorData(select.value);
+        }
+      }
+    } catch (e) {
+      console.error(e);
+      alert("初期化エラー(initUI): " + e.message);
+    }
+  }
+
+  // --- 3. 詳細データ読み込み ---
+  function loadDoctorData(rowIndex) {
+    if (!rowIndex) return;
+    var statusEl = document.getElementById('status-msg');
+    if (statusEl) statusEl.textContent = "詳細読込中...";
+    
+    g_activeBlockIndex = -1;
+    var container = document.getElementById('shift-rows');
+    if (container) container.innerHTML = "";
+
+    google.script.run
+      .withSuccessHandler(renderEditor)
+      .withFailureHandler(function(e) { 
+        alert("データ取得エラー: " + e.message); 
+        if (statusEl) statusEl.textContent = "エラー";
+      })
+      .getDoctorDataByRow(Number(rowIndex));
+  }
+
+  // --- 4. 画面描画（最重要：体裁の強制整形） ---
+  function renderEditor(data) {
+    try {
+      var statusEl = document.getElementById('status-msg');
+      // ★修正：データが空でも必ず「読込中」を解除してフリーズを防ぐ
+      if (!data) {
+        if (statusEl) statusEl.textContent = "データがありません";
+        return;
+      }
+      if (statusEl) statusEl.textContent = "";
+      
+      g_originalData = data; 
+      g_activeBlockIndex = -1; 
+
+      if (typeof sortLocations === 'undefined') throw new Error("Logicファイルが見つかりません。");
+
+      groupedLocations = sortLocations(data.locations);
+      rateMaster2025 = data.rates2025 || []; 
+      rateMaster2026 = data.rates2026 || [];
+      locationMap = data.locMap || {}; 
+      currentDoctorDept = data.department || "";
+      g_currentShiftText = data.currentShift || "(なし)";
+
+      var refCurrentEl = document.getElementById('ref-current');
+      if (refCurrentEl) refCurrentEl.innerHTML = formatReferenceText(g_currentShiftText);
+      
+      var rawSaved = (data.proposalShift && data.proposalShift.trim() !== "") ? data.proposalShift : "(未作成)";
+      
+      g_periodBlocks = parsePeriodBlocks(rawSaved);
+      
+      if (g_periodBlocks.length === 0) {
+        g_periodBlocks.push({
+           header: "2026/04/01～2026/09/30",
+           content: "",
+           full: "",
+           isNew: true
+        });
+      }
+
+      var refSavedEl = document.getElementById('ref-saved');
+      if (refSavedEl) refSavedEl.innerHTML = formatReferenceText(rawSaved);
+
+      var sendToggle = document.getElementById('send-toggle');
+      if (sendToggle) sendToggle.checked = (data.sendStatus === '連絡許可');
+
+      renderPeriodTabs();
+      activatePeriodTab(g_periodBlocks.length - 1);
+
+    } catch(e) {
+      console.error(e);
+      alert("描画エラー: " + e.message);
+      var statusEl = document.getElementById('status-msg');
+      if (statusEl) statusEl.textContent = "エラー";
+    }
+  }
+
+  // --- 5. 期間ブロック解析（読み込み時の改行強制） ---
+  function parsePeriodBlocks(text) {
+    if (!text || text === "(未作成)" || text === "(未入力)") return [];
+    var blocks = [];
+    var parts = text.split(/(\d{4}[\/\.]\d{1,2}[\/\.]\d{1,2}\s*[～~]\s*\d{4}[\/\.]\d{1,2}[\/\.]\d{1,2})/);
+    
+    for (var i = 1; i < parts.length; i += 2) {
+      var header = parts[i].trim();
+      var content = (parts[i+1] || "").trim();
+      
+      content = content.replace(/\n/g, " ")
+                       .replace(/\s+/g, " ")
+                       .replace(/【/g, "\n【")
+                       .replace(/（祝日/g, "\n\n（祝日")
+                       .trim();
+
+      blocks.push({
+        header: header,
+        content: content,
+        full: header + "\n" + content
+      });
+    }
+    if (blocks.length === 0 && text.trim().length > 0) {
+       blocks.push({ header: "(期間指定なし)", content: text.trim(), full: text });
+    }
+    return blocks;
+  }
+
+  // --- 6. タブUI生成 ---
+  function renderPeriodTabs() {
+    var container = document.getElementById('period-tabs');
+    if (!container) return; 
+    container.innerHTML = "";
+
+    g_periodBlocks.forEach(function(block, idx) {
+      var btn = document.createElement('div');
+      btn.className = 'period-tab-btn';
+      var label = block.header.split(/[～~]/)[0] + "～";
+      if (block.header === "(期間指定なし)") label = "期間指定なし";
+      
+      btn.textContent = label;
+      btn.onclick = function() { activatePeriodTab(idx); };
+      container.appendChild(btn);
+    });
+  }
+
+  // --- 7. タブ切り替え処理 ---
+  function activatePeriodTab(index) {
+    if (g_activeBlockIndex !== -1 && g_activeBlockIndex < g_periodBlocks.length && g_activeBlockIndex !== index) {
+       saveCurrentTabToMemory();
+    }
+
+    g_activeBlockIndex = index;
+    
+    var btns = document.querySelectorAll('.period-tab-btn');
+    btns.forEach(function(b, i) {
+      if (i === index) b.classList.add('active');
+      else b.classList.remove('active');
+    });
+
+    var block = g_periodBlocks[index];
+    populateEditor(block.content);
+    
+    updatePreview(); 
+  }
+
+  // --- 8. メモリ保存 (体裁原則を維持) ---
+  function saveCurrentTabToMemory() {
+     var currentShiftLines = generateShiftTextFromUI(); 
+     var block = g_periodBlocks[g_activeBlockIndex];
+     if (!block) return;
+     
+     var originalContent = block.content;
+     var attrLine = "";
+     var lines = originalContent.split("\n");
+     lines.forEach(function(line) {
+        if (line.includes("（祝日：") || line.includes("(祝日：")) {
+           attrLine = line.trim();
+        }
+     });
+
+     var newContent = currentShiftLines;
+     if (attrLine) {
+        newContent += "\n\n" + attrLine;
+     }
+     block.content = newContent;
+  }
+
+  // --- 9. エディタ展開 ---
+  function populateEditor(content) {
+    var container = document.getElementById('shift-rows');
+    if (!container) return;
+    container.innerHTML = "";
+
+    const regex = /【(.*?)】\s*([^：:\s]+)(?:[:：]\s*([0-9]{1,2}:[0-9]{2})[～~-]([0-9]{1,2}:[0-9]{2}))?/g;
+    const matches = [...content.matchAll(regex)];
+    
+    if (matches.length > 0) {
+      matches.forEach(m => {
+        let loc = m[1].replace(/[\(（]?(内科|小児科|皮膚科|整形外科)[\)）]?/g, "").split('/')[0].trim();
+        const freq = m[2];
+        const start = m[3] || "09:00"; 
+        const end = m[4] || "13:00";
+        if (typeof addShiftRow === 'function') {
+           addShiftRow(loc, freq, start, end);
+        }
+      });
+    } else {
+      if (typeof addShiftRow === 'function') addShiftRow();
+    }
+  }
+
+  // --- 10. テキスト生成 (★ソート機能追加 ＋ 内科自動付与) ---
+  function generateShiftTextFromUI() {
+    var validShifts = [];
+    var rows = document.querySelectorAll('.shift-row');
+    
+    rows.forEach(function(row) {
+      var locSelect = row.querySelector('.select-loc');
+      var loc = locSelect ? locSelect.value : "";
+      if (!loc) return;
+      
+      // ★今回の追加箇所：専門が内科の場合、拠点名に「内科」を付与
+      var locText = loc;
+      if (currentDoctorDept && currentDoctorDept.includes("内科")) {
+        locText += "内科";
+      }
+      
+      var day = row.querySelector('.select-day').value.trim();
+      var start = row.querySelector('select[name="start"]').value;
+      var end = row.querySelector('select[name="end"]').value;
+      var toggles = row.querySelectorAll('.toggle-btn.active');
+      var weeks = [];
+      toggles.forEach(t => { if (t.textContent !== '毎週') weeks.push(t.textContent); });
+      
+      var freqStr = (weeks.length > 0) ? "第" + weeks.join('・') + day + "曜日" : "毎週" + day + "曜日";
+      
+      // 曜日数値の割り当て
+      let dayNum = 99;
+      if (day.indexOf("月") !== -1) dayNum = 1;
+      else if (day.indexOf("火") !== -1) dayNum = 2;
+      else if (day.indexOf("水") !== -1) dayNum = 3;
+      else if (day.indexOf("木") !== -1) dayNum = 4;
+      else if (day.indexOf("金") !== -1) dayNum = 5;
+      else if (day.indexOf("土") !== -1) dayNum = 6;
+      else if (day.indexOf("日") !== -1) dayNum = 7;
+
+      validShifts.push({
+        dayNum: dayNum,
+        start: start,
+        // ★修正：loc ではなく、内科が付与された locText を使う
+        line: "【" + locText + "】 " + freqStr + "：" + start + "～" + end
+      });
+    });
+    
+    // ソート実行
+    validShifts.sort((a, b) => {
+      if (a.dayNum !== b.dayNum) return a.dayNum - b.dayNum;
+      return a.start.localeCompare(b.start);
+    });
+
+    var lines = validShifts.map(item => item.line);
+    return lines.length === 0 ? "(シフトなし)" : lines.join("\n");
+  }
+
+  // --- 11. プレビュー更新（★ソート反映版） ---
+  function updatePreview() {
+    if (g_activeBlockIndex !== -1 && g_activeBlockIndex < g_periodBlocks.length) {
+       saveCurrentTabToMemory();
+    }
+
+    var fullText = g_periodBlocks.map(function(b) {
+       var header = b.header.trim();
+       var content = b.content.trim();
+
+       var lines = content.split("\n");
+       var shiftLines = lines.filter(function(l) { return l.includes("【"); });
+       var attrLine = lines.find(function(l) { return l.includes("（祝日"); });
+
+       // --- ブロック内のテキストもソートする ---
+       var parsedShifts = [];
+       shiftLines.forEach(function(line) {
+         let dayNum = 99;
+         if (line.indexOf("月") !== -1) dayNum = 1;
+         else if (line.indexOf("火") !== -1) dayNum = 2;
+         else if (line.indexOf("水") !== -1) dayNum = 3;
+         else if (line.indexOf("木") !== -1) dayNum = 4;
+         else if (line.indexOf("金") !== -1) dayNum = 5;
+         else if (line.indexOf("土") !== -1) dayNum = 6;
+         else if (line.indexOf("日") !== -1) dayNum = 7;
+         
+         var startMatch = line.match(/([0-9]{1,2}:[0-9]{2})/);
+         var start = startMatch ? startMatch[1] : "99:99";
+
+         parsedShifts.push({ line: line, dayNum: dayNum, start: start });
+       });
+
+       parsedShifts.sort(function(a, b) {
+         if (a.dayNum !== b.dayNum) return a.dayNum - b.dayNum;
+         return a.start.localeCompare(b.start);
+       });
+
+       shiftLines = parsedShifts.map(function(item) { return item.line; });
+       // -------------------------------------
+
+       var blockText = header + "\n";
+       if (shiftLines.length > 0) {
+         blockText += shiftLines.join("\n");
+       } else {
+         blockText += "(シフトなし)";
+       }
+       if (attrLine) {
+         blockText += "\n\n" + attrLine.trim();
+       }
+       return blockText;
+    }).join("\n\n"); 
+
+    var previewBox = document.getElementById('preview-box');
+    if (previewBox) {
+       previewBox.textContent = fullText;
+       previewBox.style.textAlign = "left"; 
+    }
+    
+    var refSavedEl = document.getElementById('ref-saved');
+    if (refSavedEl) {
+       refSavedEl.innerHTML = formatReferenceText(fullText);
+    }
+    
+    if (typeof displaySmartRates === 'function') {
+      displaySmartRates(g_currentShiftText, fullText); 
+    }
+    
+    return fullText;
+  }
+
+  // --- 12. 医師検索・選択制御 ---
+  function filterDoctors() {
+    var searchBox = document.getElementById('search-box');
+    if (!searchBox) return;
+    var term = searchBox.value.toLowerCase();
+    
+    var filtered = allDoctorList.filter(function(d) { 
+      return d.name.toLowerCase().indexOf(term) !== -1; 
+    });
+    
+    renderDoctorList(filtered);
+    
+    var select = document.getElementById('doctor-select');
+    if (select) {
+      if (filtered.length > 0) {
+        select.selectedIndex = 0;
+        // ★修正：該当なしでないことを確認して安全にロード
+        if (select.value && select.value !== "(該当なし)") {
+          loadDoctorData(select.value);
+        }
+      } else {
+        var container = document.getElementById('shift-rows');
+        if (container) container.innerHTML = "<div style='padding:20px;'>該当する医師がいません。</div>";
+        // 読込中の文字を確実に消す
+        var statusEl = document.getElementById('status-msg');
+        if (statusEl) statusEl.textContent = "";
+      }
+    }
+  }
+
+  function renderDoctorList(list) {
+    var select = document.getElementById('doctor-select');
+    if (!select) return;
+    
+    select.innerHTML = "";
+    if (!list || list.length === 0) {
+      var option = document.createElement('option');
+      option.text = "(該当なし)";
+      select.appendChild(option); 
+      return;
+    }
+    list.forEach(function(doc) {
+      var option = document.createElement('option');
+      option.value = doc.rowIndex;
+      var mark = (doc.status === '完了' || doc.status === '修正済') ? '【済】 ' : '';
+      option.text = mark + doc.name;
+      if (doc.status === '完了' || doc.status === '修正済') option.style.color = '#aaa';
+      select.appendChild(option);
+    });
+  }
+
+  function changeDoctor(rowIndex) { 
+    loadDoctorData(rowIndex); 
+  }
+  
+  function resetToOriginal() {
+    if (!confirm("現在の編集内容を破棄して、初期状態に戻しますか？")) return;
+    
+    // ★修正：キャッシュを使わず、サーバーから現在選択中の医師の最新情報を再取得する
+    var select = document.getElementById('doctor-select');
+    if (select && select.value && select.value !== "(該当なし)") {
+      loadDoctorData(select.value);
+    }
+  }
+
+  // --- 13. 保存・次へ ---
+  function saveAndNext() {
+    var text = updatePreview(); 
+    
+    var sendToggle = document.getElementById('send-toggle');
+    var sendPermission = sendToggle ? sendToggle.checked : false;
+    
+    var select = document.getElementById('doctor-select');
+    if (!select) return;
+    var currentRow = Number(select.value);
+    
+    var btn = document.getElementById('save-btn');
+    if (btn) {
+      btn.textContent = "保存中...";
+      btn.disabled = true;
+    }
+    
+    google.script.run
+      .withSuccessHandler(function() {
+        if (btn) {
+          btn.textContent = "保存して次へ (Enter)";
+          btn.disabled = false;
+        }
+        if (select.selectedIndex < select.options.length - 1) {
+          select.selectedIndex++;
+          changeDoctor(select.value);
+        } else {
+          alert("現在のリストの最後の医師です。お疲れ様でした。");
+        }
+      })
+      .withFailureHandler(function(e) { 
+        alert("保存エラー: " + e.message); 
+        if (btn) btn.disabled = false; 
+      })
+      .saveShiftData(currentRow, text, "overwrite", sendPermission);
+  }
+   
+  // キーボードショートカット
+  document.addEventListener('keydown', function(event) {
+    if (event.ctrlKey && event.key === 'Enter') {
+      saveAndNext();
+    }
+  });
+</script>

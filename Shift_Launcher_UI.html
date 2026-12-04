@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <link rel="stylesheet" href="https://ssl.gstatic.com/docs/script/css/add-ons1.css">
+  <style>
+    body { padding: 15px; font-family: 'Segoe UI', sans-serif; overflow-y: auto; background-color: #f8f9fa;}
+    h3 { margin-top: 0; color: #444; border-bottom: 2px solid #4285f4; padding-bottom: 10px; margin-bottom: 15px;}
+    
+    .list-group { display: flex; flex-direction: column; gap: 10px; }
+    
+    /* ボタンのデザイン修正: 文字切れを徹底的に防ぐ */
+    button.sheet-btn {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      text-align: left;
+      padding: 12px 15px;
+      background: #fff;
+      border: 1px solid #dadce0;
+      border-radius: 8px;
+      cursor: pointer;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+      transition: all 0.2s;
+      
+      /* ここが重要: 高さを固定せず、内容に合わせて伸ばす */
+      height: auto;
+      min-height: 50px;
+      overflow: visible; /* 内容がはみ出ても隠さない（念のため） */
+    }
+    button.sheet-btn:hover {
+      background: #f1f3f4;
+      border-color: #1a73e8;
+      transform: translateY(-2px);
+      box-shadow: 0 4px 6px rgba(0,0,0,0.15);
+    }
+    
+    /* テキストの折り返し設定 */
+    .sheet-name { 
+      font-weight: bold; color: #1a73e8; font-size: 16px; margin-bottom: 4px; 
+      white-space: normal; /* 折り返しを許可 */
+      word-break: break-word; /* 長い単語も強制的に折り返す */
+      line-height: 1.3;
+    }
+    .original-name { 
+      font-size: 12px; color: #666; 
+      white-space: normal; /* 折り返しを許可 */
+      word-break: break-word;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <h3>契約修正 - シート選択</h3>
+  <div id="loading">読み込み中...</div>
+  <div id="sheet-list" class="list-group"></div>
+
+  <script>
+    window.onload = function() {
+      google.script.run
+        .withSuccessHandler(renderList)
+        .getTargetSheetsList();
+    };
+
+    function renderList(sheets) {
+      document.getElementById('loading').style.display = 'none';
+      const container = document.getElementById('sheet-list');
+
+      if (sheets.length === 0) {
+        container.innerHTML = '<div style="color:#d93025;">対象シートが見つかりません</div>';
+        return;
+      }
+
+      sheets.forEach(s => {
+        const btn = document.createElement('button');
+        btn.className = 'sheet-btn';
+        btn.onclick = () => selectSheet(s.originalName);
+        btn.innerHTML = `
+          <span class="sheet-name">${s.displayName}</span>
+          <span class="original-name">(${s.originalName})</span>
+        `;
+        container.appendChild(btn);
+      });
+    }
+
+    function selectSheet(name) {
+      const btns = document.querySelectorAll('button');
+      btns.forEach(b => { b.disabled = true; b.style.opacity = "0.6"; });
+      google.script.run
+        .withSuccessHandler(() => google.script.host.close())
+        .launchEditorForSheet(name);
+    }
+  </script>
+</body>
+</html>

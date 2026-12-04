@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;700&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'M PLUS Rounded 1c', sans-serif; padding: 20px; background-color: #f8fafc; color: #334155; }
+    h2 { margin-top: 0; color: #3b82f6; font-size: 18px; border-bottom: 2px dashed #cbd5e1; padding-bottom: 10px; }
+    .input-group { margin-bottom: 20px; }
+    .input-group label { display: block; font-size: 14px; font-weight: bold; margin-bottom: 5px; }
+    .input-group input[type="text"] { width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; font-size: 14px; }
+    .doctor-list { background: white; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; max-height: 250px; overflow-y: auto; margin-bottom: 20px; box-shadow: inset 0 2px 4px rgba(0,0,0,0.05); }
+    .doctor-item { display: flex; align-items: center; gap: 10px; padding: 8px 5px; border-bottom: 1px solid #f1f5f9; cursor: pointer; }
+    .doctor-item:last-child { border-bottom: none; }
+    .doctor-item input[type="checkbox"] { width: 16px; height: 16px; accent-color: #3b82f6; cursor: pointer; }
+    .btn-exec { width: 100%; padding: 15px; background: #3b82f6; color: white; border: none; border-radius: 8px; font-size: 16px; font-weight: bold; cursor: pointer; box-shadow: 0 4px 6px rgba(59, 130, 246, 0.3); }
+    .btn-exec:hover { background: #1d4ed8; }
+    .btn-exec:disabled { background: #94a3b8; cursor: not-allowed; box-shadow: none; }
+    #status { margin-top: 15px; font-size: 14px; font-weight: bold; color: #64748b; text-align: center; }
+    .loading { text-align: center; padding: 20px; color: #64748b; }
+    .controls { display: flex; justify-content: space-between; margin-bottom: 5px; }
+    .controls a { font-size: 12px; color: #3b82f6; cursor: pointer; text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <h2>🏢 常勤用文案作成</h2>
+
+  <div class="input-group">
+    <label>送信者名（メールの末尾に記載）</label>
+    <input type="text" id="senderName" placeholder="例：伊瓶">
+  </div>
+
+  <div class="input-group">
+    <label>作成対象の医師を選択</label>
+    <div class="controls">
+      <span>※完了済かつ未作成の医師のみ</span>
+      <div>
+        <a onclick="toggleCheckboxes(true)">全選択</a> / <a onclick="toggleCheckboxes(false)">全解除</a>
+      </div>
+    </div>
+    <div id="doctorListContainer" class="doctor-list">
+      <div class="loading">対象者を検索中...</div>
+    </div>
+  </div>
+
+  <button id="execBtn" class="btn-exec" onclick="execute()" disabled>作成実行</button>
+  <div id="status"></div>
+
+  <script>
+    // 画面読み込み時に、スプレッドシートから対象者を取得する
+    window.onload = function() {
+      google.script.run
+        .withSuccessHandler(renderDoctorList)
+        .withFailureHandler(showError)
+        .getJokinTargetDoctors();
+    };
+
+    function renderDoctorList(res) {
+      const container = document.getElementById('doctorListContainer');
+      const btn = document.getElementById('execBtn');
+      
+      if (res.error) {
+        container.innerHTML = `<div style="color:red; padding:10px;">${res.error}</div>`;
+        return;
+      }
+
+      if (res.doctors.length === 0) {
+        container.innerHTML = `<div style="padding:10px; text-align:center;">対象の医師がいません。<br><span style="font-size:12px; color:#94a3b8;">（条件: 完了、金額入力済、文案未作成）</span></div>`;
+        return;
+      }
+
+      let html = '';
+      res.doctors.forEach(name => {
+        html += `<label class="doctor-item">
+                   <input type="checkbox" name="doctor" value="${name}" checked>
+                   ${name} 先生
+                 </label>`;
+      });
+      container.innerHTML = html;
+      btn.disabled = false; // ボタンを有効化
+    }
+
+    function showError(err) {
+      document.getElementById('doctorListContainer').innerHTML = `<div style="color:red; padding:10px;">エラー: ${err.message}</div>`;
+    }
+
+    function toggleCheckboxes(check) {
+      const checkboxes = document.querySelectorAll('input[name="doctor"]');
+      checkboxes.forEach(cb => cb.checked = check);
+    }
+
+    function execute() {
+      const senderName = document.getElementById('senderName').value.trim();
+      if (!senderName) {
+        alert("送信者名を入力してください。");
+        return;
+      }
+
+      const checkedBoxes = document.querySelectorAll('input[name="doctor"]:checked');
+      if (checkedBoxes.length === 0) {
+        alert("作成する医師を1名以上選択してください。");
+        return;
+      }
+
+      const selectedNames = Array.from(checkedBoxes).map(cb => cb.value);
+      const btn = document.getElementById('execBtn');
+      const status = document.getElementById('status');
+
+      btn.disabled = true;
+      btn.textContent = "処理中...";
+      status.style.color = "#64748b";
+      status.textContent = "文案を作成しています...";
+
+      google.script.run
+        .withSuccessHandler((res) => {
+          btn.textContent = "作成完了";
+          status.style.color = "#10b981"; // 緑色
+          status.textContent = res;
+          // リストを再読み込みして、作成済みの人を消す
+          document.getElementById('doctorListContainer').innerHTML = '<div class="loading">リストを更新中...</div>';
+          google.script.run.withSuccessHandler(renderDoctorList).getJokinTargetDoctors();
+        })
+        .withFailureHandler((e) => {
+          btn.disabled = false;
+          btn.textContent = "作成実行";
+          status.style.color = "#ef4444"; // 赤色
+          status.textContent = "エラー: " + e.message;
+        })
+        .executeJokinDraftCreationSelected(selectedNames, senderName);
+    }
+  </script>
+</body>
+</html>

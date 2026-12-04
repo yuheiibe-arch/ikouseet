@@ -1,0 +1,705 @@
+<script>
+  // ==========================================
+  //  [Main] 初期化・保存・イベント (Jokin版: ブロック管理対応)
+  // ==========================================
+   
+  let doctorList = [];
+  let allDoctorList = []; 
+  let g_originalData = null; 
+  let g_wizardData = []; 
+  let g_deletedHistory = []; 
+  let g_editTargetBlock = null; 
+
+  let g_blocks = [];
+  let g_currentBlockIndex = 0;
+  
+  let g_searchTimer = null; 
+
+  window.onload = function() { 
+    google.script.run.withSuccessHandler(initUI).getJokinDoctorList();
+  };
+
+  function goBack() {
+    google.script.run.withSuccessHandler(() => {}).backToSelector();
+  }
+
+  function initUI(list) {
+    allDoctorList = list;
+    renderDoctorList(list);
+    let firstUnfinishedIndex = list.findIndex(d => d.status !== '完了');
+    if (firstUnfinishedIndex === -1 && list.length > 0) firstUnfinishedIndex = 0;
+    if (list.length > 0) {
+      const select = document.getElementById('doctor-select');
+      select.value = list[firstUnfinishedIndex].rowIndex;
+      loadDoctorData(select.value);
+    }
+  }
+
+  function filterDoctors() {
+    const term = document.getElementById('search-box').value.toLowerCase();
+    const filtered = allDoctorList.filter(doc => doc.name.toLowerCase().includes(term));
+    
+    renderDoctorList(filtered);
+    
+    const select = document.getElementById('doctor-select');
+    
+    if (filtered.length > 0) {
+      select.selectedIndex = 0;
+      clearTimeout(g_searchTimer);
+      g_searchTimer = setTimeout(() => {
+        loadDoctorData(select.value);
+      }, 500);
+    } else {
+      document.getElementById('status-msg').textContent = "";
+    }
+  }
+
+  function renderDoctorList(list) {
+    const select = document.getElementById('doctor-select');
+    select.innerHTML = "";
+    if (list.length === 0) {
+      const option = document.createElement('option');
+      option.text = "(該当なし)";
+      select.appendChild(option); return;
+    }
+    list.forEach(doc => {
+      const option = document.createElement('option');
+      option.value = doc.rowIndex;
+      const mark = doc.status === '完了' ? '【済】 ' : '';
+      option.text = `${mark}${doc.name}`;
+      if (doc.status === '完了') option.style.color = '#aaa';
+      select.appendChild(option);
+    });
+  }
+
+  function changeDoctor(rowIndex) { loadDoctorData(rowIndex); }
+
+  function loadDoctorData(rowIndex) {
+    if (!rowIndex) return;
+    document.getElementById('status-msg').textContent = "↻ 読み込み中...";
+    google.script.run.withSuccessHandler(renderEditor).getJokinDoctorDataByRow(Number(rowIndex));
+  }
+
+  function resetToOriginal() {
+    if(!confirm("現在の編集内容を破棄して、初期状態に戻しますか？")) return;
+    renderEditor(g_originalData);
+  }
+
+  function renderEditor(data) {
+    if (!data) return;
+    document.getElementById('status-msg').textContent = "";
+    g_originalData = data; 
+
+    if (data.targetYear) {
+       const label = document.getElementById('label-saved-title');
+       if (label) label.textContent = `${data.targetYear}年度 契約内容`;
+    }
+
+    document.getElementById('prof-spec').textContent = data.specialty || "-";
+    document.getElementById('prof-join').textContent = data.joinDate || "-";
+    document.getElementById('prof-duty').textContent = data.mainDuty || "-";
+    document.getElementById('prof-manager').textContent = data.managerStatus || "-";
+    document.getElementById('prof-holiday').textContent = data.holiday || "なし";
+    document.getElementById('prof-yearend').textContent = data.yearEnd || "なし";
+    document.getElementById('prof-hours').textContent = data.weeklyHours ? data.weeklyHours + "h" : "-";
+    
+    document.getElementById('attr-duty').value = data.mainDuty || "";
+    
+    const isManager = (data.managerStatus === "あり" || data.managerStatus === "管理");
+    document.getElementById('attr-manager').checked = isManager;
+    updateLabel('attr-manager', 'label-manager');
+
+    const isHol = (data.holiday === "あり" || data.holiday === "有");
+    const isYE = (data.yearEnd === "あり" || data.yearEnd === "有");
+    document.getElementById('attr-holiday').checked = isHol;
+    updateLabel('attr-holiday', 'label-holiday');
+    document.getElementById('attr-yearend').checked = isYE;
+    updateLabel('attr-yearend', 'label-yearend');
+
+    groupedLocations = sortLocations(data.locations);
+    if (data.locMap) locationMap = data.locMap;
+    else locationMap = fetchLocationMapFromGroups(data.locations);
+
+    const savedText = (data.currentShift && data.currentShift.trim() !== "") ? data.currentShift : "(未入力)";
+    document.getElementById('ref-saved').textContent = savedText;
+    
+    g_blocks = parseAllBlocks(savedText);
+    
+    if (g_blocks.length === 0) {
+       g_blocks.push({ header: "(期間指定なし)", content: "", full: "" });
+    }
+
+    g_currentBlockIndex = g_blocks.length - 1;
+    
+    createPeriodTabs();
+    loadBlockToForm(g_currentBlockIndex);
+  }
+
+  function createPeriodTabs() {
+    const container = document.getElementById('period-tabs');
+    if(!container) return;
+    container.innerHTML = "";
+    
+    g_blocks.forEach((block, idx) => {
+      const btn = document.createElement('div');
+      btn.className = `period-tab-btn ${idx === g_currentBlockIndex ? 'active' : ''}`;
+      
+      let label = block.header.replace(/\(.*\)/, "").trim();
+      if (!label) label = "期間指定なし";
+      
+      const dateMatch = label.match(/(\d{4}\/\d{1,2}\/\d{1,2})/);
+      if(dateMatch) label = dateMatch[1] + "～";
+
+      btn.textContent = label;
+      btn.onclick = () => switchBlock(idx);
+      container.appendChild(btn);
+    });
+  }
+
+  function switchBlock(idx) {
+    g_currentBlockIndex = idx;
+    createPeriodTabs(); 
+    loadBlockToForm(idx);
+  }
+
+  function loadBlockToForm(idx) {
+    const block = g_blocks[idx];
+    document.getElementById('shift-rows').innerHTML = "";
+    autoPopulateFromText(block.content); 
+    updatePreview();
+  }
+
+  function openMenu() { document.getElementById('change-menu').style.display = 'flex'; }
+  function closeMenu() { document.getElementById('change-menu').style.display = 'none'; }
+  function openAttributeModal() { closeMenu(); document.getElementById('attribute-modal').style.display = 'flex'; }
+  function closeAttributeModal() { document.getElementById('attribute-modal').style.display = 'none'; }
+  function closeModal() { document.getElementById('change-modal').style.display = 'none'; }
+
+  function saveAttributesOnly() {
+    const duty = document.getElementById('attr-duty').value;
+    const manager = document.getElementById('attr-manager').checked ? "管理" : "";
+    const holiday = document.getElementById('attr-holiday').checked ? "有" : "無";
+    const yearend = document.getElementById('attr-yearend').checked ? "有" : "無";
+    
+    const select = document.getElementById('doctor-select');
+    const rowIndex = Number(select.value);
+    const btn = document.querySelector('#attribute-modal .btn-modal-apply');
+    const originalText = btn.textContent;
+    btn.textContent = "保存中...";
+    btn.disabled = true;
+
+    google.script.run
+      .withSuccessHandler(() => {
+        closeAttributeModal();
+        loadDoctorData(rowIndex);
+        alert("契約内容（属性）を更新しました。");
+      })
+      .withFailureHandler((e) => {
+        alert("エラー: " + e.message);
+        btn.disabled = false;
+        btn.textContent = originalText;
+      })
+      .saveJokinAttributes(rowIndex, { duty, manager, holiday, yearend });
+  }
+
+  function openPeriodSelector() {
+    closeMenu(); 
+    const container = document.getElementById('period-list-container');
+    container.innerHTML = "";
+    
+    g_blocks.forEach((block, idx) => {
+      const div = document.createElement('div');
+      div.className = 'period-item';
+      const shortContent = block.content.split("\n").slice(0, 2).join(" / ") + "...";
+      div.innerHTML = `
+        <div style="width:100%; text-align:left;">
+          <div class="period-header">${block.header}</div>
+          <div class="period-desc">${shortContent}</div>
+        </div>
+      `;
+      div.onclick = () => openWizardForExisting(block);
+      container.appendChild(div);
+    });
+
+    document.getElementById('period-select-modal').style.display = 'flex';
+  }
+
+  function closePeriodSelector() {
+    document.getElementById('period-select-modal').style.display = 'none';
+  }
+
+  function openSplitDateModal() {
+    closePeriodSelector();
+    document.getElementById('change-modal').style.display = 'flex'; 
+  }
+
+  function openWizardForExisting(block) {
+    closePeriodSelector();
+    g_editTargetBlock = block; 
+    g_deletedHistory = [];
+
+    const wizModal = document.getElementById('shift-wizard-modal');
+    wizModal.style.display = 'flex';
+    document.getElementById('wizard-date-display').textContent = block.header;
+
+    initWizardDataFromText(block.content);
+    sortWizardData(); 
+    renderWizardList();
+
+    const isHol = (g_originalData.holiday === "あり" || g_originalData.holiday === "有");
+    const isYE = (g_originalData.yearEnd === "あり" || g_originalData.yearEnd === "有");
+    if(document.getElementById('wiz-holiday')) document.getElementById('wiz-holiday').checked = isHol;
+    if(document.getElementById('wiz-yearend')) document.getElementById('wiz-yearend').checked = isYE;
+
+    initWizardForm();
+    updateWizardPreview();
+  }
+
+  function openShiftWizardNew() { 
+    const dateStr = document.getElementById('change-date-input').value; 
+    if (!dateStr) return;
+    closeModal(); 
+
+    const changeDate = new Date(dateStr);
+    const formattedDate = formatDateSlash(changeDate); 
+    
+    g_editTargetBlock = null; 
+    g_deletedHistory = [];
+
+    const wizModal = document.getElementById('shift-wizard-modal');
+    wizModal.style.display = 'flex';
+    document.getElementById('wizard-date-display').textContent = formattedDate + " ～";
+
+    initWizardDataFromMain(); 
+    sortWizardData();
+    renderWizardList();
+
+    const isHol = (g_originalData.holiday === "あり" || g_originalData.holiday === "有");
+    const isYE = (g_originalData.yearEnd === "あり" || g_originalData.yearEnd === "有");
+    if(document.getElementById('wiz-holiday')) document.getElementById('wiz-holiday').checked = isHol;
+    if(document.getElementById('wiz-yearend')) document.getElementById('wiz-yearend').checked = isYE;
+
+    initWizardForm();
+    updateWizardPreview(); 
+  }
+  
+  function openShiftWizard() { openShiftWizardNew(); }
+
+  function closeShiftWizard() {
+    document.getElementById('shift-wizard-modal').style.display = 'none';
+    if (!g_editTargetBlock) resetToOriginal(); 
+  }
+  
+  function initWizardDataFromText(text) {
+    g_wizardData = [];
+    const regex = /【(.*?)】\s*([^：:\s]+)(?:[:：]\s*([0-9]{1,2}:[0-9]{2})[～~-]([0-9]{1,2}:[0-9]{2}))?/g;
+    const matches = [...text.matchAll(regex)];
+    matches.forEach(m => {
+       let loc = m[1].replace(/[\(（]?(内科|小児科|皮膚科|整形外科)[\)）]?/g, "").replace(/\/.*$/, "").trim();
+       const freq = m[2];
+       const start = m[3] || "09:00"; 
+       const end = m[4] || "13:00";
+       g_wizardData.push({ loc, day: detectDay(freq), freqText: freq, start, end });
+    });
+  }
+  
+  function detectDay(freqStr) {
+    const match = freqStr.match(/[月火水木金土日]/);
+    return match ? match[0] : "月";
+  }
+
+  function initWizardDataFromMain() {
+    g_wizardData = [];
+    const rows = document.querySelectorAll('#shift-rows .shift-row');
+    rows.forEach(row => {
+      const loc = row.querySelector('.select-loc').value;
+      if (!loc) return;
+      const day = row.querySelector('.select-day').value;
+      const start = row.querySelector('select[name="start"]').value;
+      const end = row.querySelector('select[name="end"]').value;
+      const toggles = row.querySelectorAll('.toggle-btn.active');
+      let freqText = "";
+      let weeks = [];
+      toggles.forEach(t => { if(t.textContent === '毎週') freqText = `毎週${day}曜日`; else weeks.push(t.textContent); });
+      if(!freqText && weeks.length > 0) freqText = `第${weeks.join('・')}${day}曜日`;
+      if(!freqText) freqText = `毎週${day}曜日`;
+      g_wizardData.push({ loc, day, freqText, start, end });
+    });
+  }
+
+  function initWizardForm() {
+    const blockSelect = document.getElementById('wiz-block');
+    if(blockSelect) {
+        blockSelect.innerHTML = '<option value="" disabled selected>地域</option>';
+        if (typeof groupedLocations !== 'undefined') { for (const block in groupedLocations) { blockSelect.innerHTML += `<option value="${block}">${block}</option>`; } }
+    }
+    const locName = document.getElementById('wiz-loc') ? document.getElementById('wiz-loc').value : "";
+    document.getElementById('wiz-start').innerHTML = generateTimeSelect('09:00', locName);
+    document.getElementById('wiz-end').innerHTML = generateTimeSelect('13:00', locName);
+  }
+
+  function updateWizLocationOptions(blockSelect) {
+    const blockName = blockSelect.value;
+    const locSelect = document.getElementById('wiz-loc');
+    locSelect.innerHTML = '<option value="" disabled selected>拠点を選択</option>';
+    if (typeof groupedLocations !== 'undefined') { const locs = groupedLocations[blockName] || []; locs.forEach(loc => { locSelect.innerHTML += `<option value="${loc}">${loc}</option>`; }); }
+    updateWizardPreview();
+  }
+
+  function toggleWizWeek(btn, type) {
+    const parent = document.getElementById('wiz-toggles');
+    const allBtns = parent.querySelectorAll('.toggle-btn');
+    if (type === 'Every') { allBtns.forEach(b => b.classList.remove('active')); btn.classList.add('active'); } 
+    else { parent.querySelector('.toggle-btn:first-child').classList.remove('active'); btn.classList.toggle('active'); if(parent.querySelectorAll('.toggle-btn.active').length === 0) parent.querySelector('.toggle-btn:first-child').classList.add('active'); }
+    updateWizardPreview();
+  }
+
+  function setWizTime(start, end) { document.getElementById('wiz-start').value = start; document.getElementById('wiz-end').value = end; updateWizardPreview(); }
+  
+  function addShiftToWizList() {
+    const loc = document.getElementById('wiz-loc').value;
+    if (!loc) { alert("拠点を選択してください"); return; }
+    const day = document.getElementById('wiz-day').value;
+    const start = document.getElementById('wiz-start').value;
+    const end = document.getElementById('wiz-end').value;
+    const toggles = document.querySelectorAll('#wiz-toggles .toggle-btn.active');
+    let freqText = "";
+    let weeks = [];
+    toggles.forEach(t => { if(t.textContent === '毎週') freqText = `毎週${day}曜日`; else weeks.push(t.textContent); });
+    if(!freqText && weeks.length > 0) freqText = `第${weeks.join('・')}${day}曜日`;
+    if(!freqText) freqText = `毎週${day}曜日`;
+    g_wizardData.push({ loc, day, freqText, start, end });
+    sortWizardData();
+    renderWizardList();
+    updateWizardPreview();
+  }
+
+  function sortWizardData() {
+    const dayOrder = { "月": 1, "火": 2, "水": 3, "木": 4, "金": 5, "土": 6, "日": 7 };
+    g_wizardData.sort((a, b) => {
+      const da = dayOrder[a.day] || 99; const db = dayOrder[b.day] || 99;
+      if (da !== db) return da - db;
+      if (a.start !== b.start) return a.start.localeCompare(b.start);
+      return 0;
+    });
+  }
+
+  function renderWizardList() {
+    const container = document.getElementById('wizard-added-list');
+    container.innerHTML = "";
+    if (g_deletedHistory.length > 0) {
+       const undoDiv = document.createElement('div');
+       undoDiv.style.cssText = "text-align:right; margin-bottom:5px;";
+       undoDiv.innerHTML = `<span onclick="undoDelete()" style="cursor:pointer; color:#3b82f6; text-decoration:underline; font-size:12px;">↩ 直前の削除を元に戻す</span>`;
+       container.appendChild(undoDiv);
+    }
+    if (g_wizardData.length === 0) {
+      container.innerHTML += '<div style="font-size:12px; color:#94a3b8; text-align:center;">(なし)</div>'; return;
+    }
+    g_wizardData.forEach((item, idx) => {
+      const div = document.createElement('div');
+      div.className = 'wiz-list-item';
+      div.innerHTML = `<div class="info"><b>${item.loc}</b> <span style="font-size:12px; color:#64748b;">${item.freqText}</span> ${item.start}-${item.end}</div><div class="del-btn" onclick="removeWizItem(${idx})">削除</div>`;
+      container.appendChild(div);
+    });
+  }
+
+  function removeWizItem(index) { const deleted = g_wizardData.splice(index, 1)[0]; g_deletedHistory.push(deleted); renderWizardList(); updateWizardPreview(); }
+  function undoDelete() { if (g_deletedHistory.length === 0) return; const item = g_deletedHistory.pop(); g_wizardData.push(item); sortWizardData(); renderWizardList(); updateWizardPreview(); }
+  function clearWizInputs() { document.getElementById('wiz-loc').selectedIndex = 0; }
+
+  // ★修正: プレビュー画面のテキストを組み立てる際に属性も追加する
+  function updateWizardPreview() {
+    let text = "";
+    
+    if (g_editTargetBlock) {
+      text = g_editTargetBlock.header + "\n";
+    } else {
+      const dateStr = document.getElementById('wizard-date-display').textContent.replace(" ～", "");
+      text = `${dateStr}～2027/03/31\n`;
+    }
+
+    g_wizardData.forEach(item => { 
+      let locText = item.loc;
+      if (g_originalData && g_originalData.specialty && g_originalData.specialty.includes("内科")) {
+        locText += "内科";
+      }
+      text += `【${locText}】 ${item.freqText}：${item.start}～${item.end}\n`; 
+    });
+    
+    // ウィザードのトグル状態を取得してこの期間専用の属性テキストを作成
+    const hol = document.getElementById('wiz-holiday').checked ? "勤務あり" : "勤務なし";
+    const ye = document.getElementById('wiz-yearend').checked ? "勤務あり" : "勤務なし";
+    text += `\n（祝日：${hol}／年末年始：${ye}）`;
+
+    document.getElementById('wizard-new-preview').textContent = text;
+    return text;
+  }
+
+  // ★修正: ウィザード保存時のブロック分割と属性の独立
+  function saveFromWizard() {
+    updateWizardPreview(); // まずプレビューを更新して最新にする
+    let textForShift = document.getElementById('wizard-new-preview').textContent.trim();
+    
+    const holiday = document.getElementById('wiz-holiday').checked ? "有" : "無";
+    const yearend = document.getElementById('wiz-yearend').checked ? "有" : "無";
+    const select = document.getElementById('doctor-select');
+    const currentRow = Number(select.value);
+    
+    let finalText = "";
+    
+    if (!g_editTargetBlock) {
+       // --- 新しい期間を作成する場合 ---
+       const fullText = document.getElementById('ref-saved').textContent;
+       if (fullText && fullText !== "(未入力)") {
+          const dateStr = document.getElementById('wizard-date-display').textContent.replace(" ～", "");
+          const newDate = new Date(dateStr);
+          const prevDate = new Date(newDate);
+          prevDate.setDate(prevDate.getDate() - 1);
+          
+          const prevYear = prevDate.getFullYear();
+          const prevMonth = String(prevDate.getMonth() + 1).padStart(2, '0');
+          const prevDay = String(prevDate.getDate()).padStart(2, '0');
+          const fmtPrev = `${prevYear}/${prevMonth}/${prevDay}`;
+          
+          // 古い期間に残すための元の属性を生成
+          const origHol = (g_originalData.holiday === "あり" || g_originalData.holiday === "有") ? "勤務あり" : "勤務なし";
+          const origYe = (g_originalData.yearEnd === "あり" || g_originalData.yearEnd === "有") ? "勤務あり" : "勤務なし";
+          const origAttrLine = `（祝日：${origHol}／年末年始：${origYe}）`;
+
+          let history = [];
+          g_blocks.forEach((b, idx) => {
+             if (idx === g_blocks.length - 1) { 
+                const oldHeader = b.header;
+                const startDay = oldHeader.split(/[～~]/)[0];
+                const newHeader = `${startDay}～${fmtPrev}`;
+                
+                let oldContent = b.content.trim();
+                // もし元のブロックから「祝日：」という文字が消えていれば復活させる
+                if (!oldContent.includes("祝日：")) {
+                    oldContent += "\n\n" + origAttrLine;
+                }
+                history.push(newHeader + "\n" + oldContent);
+             } else {
+                history.push((b.full || b.content).trim());
+             }
+          });
+          
+          // 古い履歴と、新しく作ったシフト（textForShift）を合体
+          history.push(textForShift);
+          finalText = history.join("\n\n");
+       } else {
+          // 何もないところから作成する場合はそのまま
+          finalText = textForShift;
+       }
+    } else {
+       // --- 既存期間を上書き編集する場合 ---
+       let result = [];
+       g_blocks.forEach((b) => {
+          if (b === g_editTargetBlock) {
+             result.push(textForShift); // 編集したものを入れる
+          } else {
+             result.push((b.full || b.content).trim()); // それ以外はそのまま
+          }
+       });
+       finalText = result.join("\n\n");
+    }
+
+    const btn = document.querySelector('#shift-wizard-modal .btn-modal-apply');
+    btn.textContent = "保存中...";
+    btn.disabled = true;
+    
+    google.script.run
+      .withSuccessHandler(() => {
+        btn.textContent = "確定して保存";
+        btn.disabled = false;
+        document.getElementById('shift-wizard-modal').style.display = 'none';
+        loadDoctorData(currentRow);
+        alert("保存しました。");
+      })
+      .withFailureHandler((e) => { alert("エラー: " + e.message); btn.disabled = false; })
+      .saveJokinWizardData(currentRow, finalText.trim(), { holiday, yearend });
+  }
+
+  // ★修正: メイン画面から保存する際も、全期間に共通属性を置くのをやめる
+  function saveAndNext() {
+    updatePreview(true); 
+    
+    let fullText = g_blocks.map(b => (b.full || b.content).trim()).join("\n\n");
+    
+    const holiday = document.getElementById('attr-holiday').checked ? "有" : "無";
+    const yearend = document.getElementById('attr-yearend').checked ? "有" : "無";
+
+    const select = document.getElementById('doctor-select');
+    const currentRow = Number(select.value);
+    const btn = document.getElementById('save-btn');
+    
+    btn.textContent = "保存中...";
+    btn.disabled = true;
+    
+    google.script.run
+      .withSuccessHandler(() => {
+        btn.textContent = "確定して保存 (Enter)";
+        btn.disabled = false;
+        if (select.selectedIndex < select.options.length - 1) { 
+            select.selectedIndex++; 
+            changeDoctor(select.value); 
+        } 
+        else { alert("現在のリストの最後のデータです"); }
+      })
+      .withFailureHandler((e) => { alert("エラー: " + e.message); btn.disabled = false; })
+      .saveJokinWizardData(currentRow, fullText, { holiday, yearend });
+  }
+  
+  // ★修正: メイン画面のプレビュー時、"現在選択中のブロック"にのみ属性を適用する
+  function updatePreview(returnOnly = false) {
+    let header = "";
+    if (g_blocks[g_currentBlockIndex]) {
+       header = g_blocks[g_currentBlockIndex].header;
+    } else {
+       header = "期間指定なし";
+    }
+    
+    const rows = document.querySelectorAll('#shift-rows .shift-row');
+    let totalMinutes = 0;
+    let daysCount = 0;
+    let shiftItems = [];
+    
+    rows.forEach(row => {
+      const locSelect = row.querySelector('.select-loc');
+      const day = row.querySelector('.select-day').value;
+      const start = row.querySelector('select[name="start"]').value;
+      const end = row.querySelector('select[name="end"]').value;
+      const loc = locSelect ? locSelect.value : "";
+      
+      const toggles = row.querySelectorAll('.toggle-btn.active');
+      let freqStr = "";
+      let weeks = [];
+      
+      toggles.forEach(t => {
+        if (t.textContent === '毎週') {
+          freqStr = `毎週${day}曜日`;
+        } else {
+          weeks.push(t.textContent);
+        }
+      });
+      
+      if (!freqStr && weeks.length > 0) {
+        freqStr = `第${weeks.join('・')}${day}曜日`;
+      } else if (!freqStr) {
+        freqStr = `毎週${day}曜日`; 
+      }
+
+      if (loc) {
+        const s = start.split(':').map(Number);
+        const e = end.split(':').map(Number);
+        const startMin = s[0] * 60 + s[1];
+        const endMin = e[0] * 60 + e[1];
+        let duration = endMin - startMin;
+        if (duration < 0) duration += 24 * 60;
+        
+        const breakStart = 13 * 60; 
+        const breakEnd = 15 * 60;   
+        const overlapStart = Math.max(startMin, breakStart);
+        const overlapEnd = Math.min(endMin, breakEnd);
+        if (overlapEnd > overlapStart) {
+          duration -= (overlapEnd - overlapStart);
+        }
+        
+        shiftItems.push({ loc, day, start, end, freqStr, duration });
+      }
+    });
+
+    const dayOrder = { "月": 1, "火": 2, "水": 3, "木": 4, "金": 5, "土": 6, "日": 7 };
+    shiftItems.sort((a, b) => {
+       const da = dayOrder[a.day] || 99;
+       const db = dayOrder[b.day] || 99;
+       if (da !== db) return da - db;
+       if (a.start !== b.start) return a.start.localeCompare(b.start);
+       return 0;
+    });
+
+    let text = header + "\n";
+    
+    shiftItems.forEach(item => {
+        let locText = item.loc;
+        if (g_originalData && g_originalData.specialty && g_originalData.specialty.includes("内科")) {
+            locText += "内科";
+        }
+        text += `【${locText}】 ${item.freqStr}：${item.start}～${item.end}\n`;
+        daysCount += 1;
+        totalMinutes += item.duration;
+    });
+
+    // 現在のメイン画面のトグルを取得
+    const attrHol = document.getElementById('attr-holiday').checked ? "勤務あり" : "勤務なし";
+    const attrYe = document.getElementById('attr-yearend').checked ? "勤務あり" : "勤務なし";
+    const attrLine = `\n\n（祝日：${attrHol}／年末年始：${attrYe}）`;
+
+    if (g_blocks[g_currentBlockIndex]) {
+       // ブロックのcontent（純粋なシフト部分）
+       g_blocks[g_currentBlockIndex].content = text.replace(header + "\n", "").trim();
+       // ブロックのfull（ヘッダー＋シフト＋この期間の属性）
+       g_blocks[g_currentBlockIndex].full = text.trim() + attrLine;
+    }
+    
+    let fullPreview = "";
+    g_blocks.forEach((b, idx) => {
+       fullPreview += (b.full || b.content).trim() + (idx < g_blocks.length - 1 ? "\n\n" : "");
+    });
+
+    const previewBox = document.getElementById('preview-box');
+    if(previewBox) previewBox.textContent = fullPreview;
+    
+    const hours = totalMinutes / 60;
+    const dispDays = document.getElementById('calc-days');
+    const dispHours = document.getElementById('calc-hours');
+    if(dispDays) dispDays.textContent = `週 ${daysCount} 枠 (現在選択中の期間)`;
+    if(dispHours) dispHours.textContent = `実働 ${hours.toFixed(1)} h`;
+
+    if (returnOnly) return text;
+    return fullPreview;
+  }
+  
+  function updateLabel(checkboxId, labelId) {
+    const checkbox = document.getElementById(checkboxId);
+    const label = document.getElementById(labelId);
+    if(checkbox.checked) {
+      label.textContent = "あり";
+      label.style.color = "#3b82f6";
+    } else {
+      label.textContent = "なし";
+      label.style.color = "#94a3b8";
+    }
+  }
+
+  // ★追加: チェックボックス操作時にプレビューをリアルタイム更新するイベント
+  document.addEventListener('change', function(e) {
+    if (e.target && (e.target.id === 'wiz-holiday' || e.target.id === 'wiz-yearend')) {
+       updateWizardPreview();
+    }
+    if (e.target && (e.target.id === 'attr-holiday' || e.target.id === 'attr-yearend')) {
+       updatePreview();
+    }
+    
+    if (e.target && e.target.id === 'wiz-loc') {
+      const loc = e.target.value;
+      const endSelect = document.getElementById('wiz-end');
+      const startSelect = document.getElementById('wiz-start');
+      if (endSelect) endSelect.innerHTML = generateTimeSelect(endSelect.value, loc);
+      if (startSelect) startSelect.innerHTML = generateTimeSelect(startSelect.value, loc);
+    }
+    if (e.target && e.target.classList.contains('select-loc')) {
+      const loc = e.target.value;
+      const row = e.target.closest('.shift-row');
+      if (row) {
+        const endSelect = row.querySelector('select[name="end"]');
+        const startSelect = row.querySelector('select[name="start"]');
+        if (endSelect) endSelect.innerHTML = generateTimeSelect(endSelect.value, loc);
+        if (startSelect) startSelect.innerHTML = generateTimeSelect(startSelect.value, loc);
+      }
+    }
+  });
+
+  document.addEventListener('keydown', function(event) { if (event.ctrlKey && event.key === 'Enter') { saveAndNext(); } });
+</script>

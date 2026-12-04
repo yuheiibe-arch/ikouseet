@@ -1,0 +1,70 @@
+<style>
+  /* =========================================
+     常勤用追加スタイル
+     ========================================= */
+  .profile-val.changed { 
+    color: #ef4444 !important; font-weight: 800; background: #fee2e2; padding: 0 4px; border-radius: 4px; 
+  }
+  
+  /* メニュー & モーダル共通 */
+  .menu-overlay {
+    position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+    background: rgba(0,0,0,0.4); display: none; justify-content: center; align-items: center; z-index: 2000;
+  }
+  .menu-box {
+    background: white; padding: 30px; border-radius: 16px; width: 400px;
+    box-shadow: 0 10px 25px rgba(0,0,0,0.2); text-align: center; display: flex; flex-direction: column; gap: 15px;
+  }
+  .menu-header-title { margin: 0 0 10px 0; color: #334155; font-size: 18px; font-weight: 800; }
+
+  /* メニュー項目 */
+  .menu-btn-item {
+    padding: 18px; border-radius: 12px; border: 2px solid #e2e8f0; cursor: pointer;
+    text-align: left; transition: 0.2s; background: #f8fafc; display: flex; flex-direction: column; gap: 4px;
+  }
+  .menu-btn-item:hover { 
+    border-color: #3b82f6; background: #eff6ff; transform: translateY(-2px); box-shadow: 0 4px 6px rgba(0,0,0,0.05); 
+  }
+  .menu-title { font-size: 16px; font-weight: 800; color: #1e293b; }
+  .menu-desc { font-size: 13px; color: #64748b; font-weight: 500; line-height: 1.4; }
+
+  /* ウィザードスタイル */
+  .wizard-step-box { background: #fff; padding: 0; }
+  .wizard-step-box label { display: block; font-size: 13px; font-weight: 800; color: #3b82f6; margin-bottom: 8px; }
+  
+  .btn-add-wiz {
+    width: 100%; padding: 12px; background: #eff6ff; border: 2px dashed #3b82f6;
+    color: #3b82f6; font-weight: 800; border-radius: 8px; cursor: pointer; transition: 0.2s;
+  }
+  .btn-add-wiz:hover { background: #dbTgff; }
+
+  /* フォーム部品 */
+  .attr-form-group { margin-bottom: 20px; text-align: left; }
+  .attr-form-group label { display: block; font-size: 13px; color: #64748b; font-weight: 700; margin-bottom: 8px; }
+  .attr-form-group .modal-input {
+    width: 100%; padding: 10px; font-size: 16px; border: 2px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;
+  }
+
+  /* トグル */
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; padding: 5px 0; border-bottom: 1px solid #f1f5f9; }
+  .toggle-switch-sm { position: relative; width: 50px; height: 26px; margin: 0 10px; }
+  .toggle-switch-sm input { opacity: 0; width: 0; height: 0; }
+  .slider-sm { 
+    position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; 
+    background-color: #cbd5e1; transition: .4s; border-radius: 34px; 
+  }
+  .slider-sm:before { 
+    position: absolute; content: ""; height: 18px; width: 18px; left: 4px; bottom: 4px; 
+    background-color: white; transition: .4s; border-radius: 50%; 
+  }
+  input:checked + .slider-sm { background-color: #3b82f6; }
+  input:checked + .slider-sm:before { transform: translateX(24px); }
+  .status-label { font-weight: bold; color: #94a3b8; width: 40px; text-align: right; font-size: 14px; }
+  
+  .btn-reset {
+    background: #fff; border: 2px solid #cbd5e1; color: #64748b;
+    padding: 10px 15px; border-radius: 8px; font-weight: 700; cursor: pointer;
+    display: flex; align-items: center; gap: 5px; font-size: 13px; transition: 0.2s;
+  }
+  .btn-reset:hover { border-color: #64748b; background: #f1f5f9; color: #334155; }
+</style>

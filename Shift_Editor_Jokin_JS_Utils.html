@@ -1,0 +1,97 @@
+<script>
+  // ==========================================
+  //  [Utils] 便利関数・フォーマッタ
+  // ==========================================
+
+  // 時間選択肢生成 (★北葛西のみ 20:15 を特別追加)
+  function generateTimeSelect(selectedTime, locName = "") {
+    let options = "";
+    let found = false;
+    
+    for (let h = 9; h <= 21; h++) {
+      const hh = h.toString().padStart(2, '0');
+      let minutes = ["00", "30"];
+      
+      // ★ ここが北葛西専用の特別仕様
+      if (h === 20 && locName.includes("北葛西")) {
+        minutes = ["00", "15", "30"];
+      }
+      
+      minutes.forEach(mm => {
+        if (h === 21 && mm !== "00") return; // 21:00で終了
+        const time = `${hh}:${mm}`;
+        
+        let sel = "";
+        // 09:00 等のゼロ埋めと 9:00 等の表記ゆれを吸収
+        if (time === selectedTime || `${h}:${mm}` === selectedTime) {
+           sel = "selected";
+           found = true;
+        }
+        options += `<option value="${time}" ${sel}>${time}</option>`;
+      });
+    }
+    
+    // ★ リストにない時間（過去データの 20:15 など）が渡された場合、選択肢に強制追加してデータを守る
+    if (selectedTime && !found) {
+      const parts = selectedTime.split(":");
+      if (parts.length === 2) {
+        const fmtTime = parts[0].padStart(2, '0') + ":" + parts[1];
+        options += `<option value="${fmtTime}" selected>${fmtTime}</option>`;
+      } else {
+        options += `<option value="${selectedTime}" selected>${selectedTime}</option>`;
+      }
+    }
+    
+    return options;
+  }
+
+  // 日付フォーマット YYYY/MM/DD
+  function formatDateSlash(date) {
+    const y = date.getFullYear();
+    const m = (date.getMonth() + 1).toString().padStart(2, '0');
+    const d = date.getDate().toString().padStart(2, '0');
+    return `${y}/${m}/${d}`;
+  }
+
+  // 参照テキストの整形（改行を<br>に変換）
+  function formatReferenceText(text) {
+    if (!text) return "";
+    return text.replace(/\r?\n/g, "<br>");
+  }
+
+  // テキストから最新の契約ブロックを抽出
+  function extractLatestBlock(text) {
+    const dateRangeRegex = /\d{4}[\/\.]\d{1,2}[\/\.]\d{1,2}\s*[～~]\s*[\d\/\.～~]*/g;
+    let lastMatchIndex = -1;
+    let match;
+    while ((match = dateRangeRegex.exec(text)) !== null) {
+      lastMatchIndex = match.index;
+    }
+    if (lastMatchIndex !== -1) {
+      return text.substring(lastMatchIndex).trim();
+    }
+    return text;
+  }
+
+  // 場所名のソート（安全な書き方に変更済）
+  function sortLocations(locs) {
+    const priority = ["東京", "神奈川", "千葉", "埼玉", "大阪"];
+    const sorted = {};
+    priority.forEach(p => { 
+      if (locs[p]) sorted[p] = locs[p]; 
+    });
+    Object.keys(locs).forEach(key => {
+      if (!priority.includes(key)) sorted[key] = locs[key];
+    });
+    return sorted;
+  }
+   
+  // 地域グループからフラットなマップを作成
+  function fetchLocationMapFromGroups(groups) {
+    let map = {};
+    for (const key in groups) {
+      groups[key].forEach(loc => map[loc] = loc);
+    }
+    return map;
+  }
+</script>

@@ -1,0 +1,461 @@
+<script>
+  // ==========================================
+  //  [Wizard] ウィザード制御 (完全版・完全非省略)
+  //  修正：トグルスイッチ復活、プレビュー強制改行、内科自動付与、終了日バグ修正
+  //  修正：保存時の既存ブロック置換バグ（.replace不発）を完全修正 ★
+  // ==========================================
+
+  let g_wizardData = []; 
+  let g_deletedHistory = [];
+  let g_historyText = "";
+  let g_changeDate = "";
+  let g_changeEndDate = ""; // ★追加：終了日保持用
+  let g_isChangeMode = false;
+  let g_editTargetBlock = null; 
+
+  // --- 期間選択 ---
+  function openPeriodSelector() {
+    const fullText = document.getElementById('ref-saved').textContent;
+    let blocks = [];
+    
+    if (typeof parseAllBlocks === 'function') {
+      blocks = parseAllBlocks(fullText);
+    } else {
+      if(fullText && fullText !== "(未作成)" && fullText !== "(未入力)") {
+        blocks.push({ header: "(期間指定なし)", content: fullText, full: fullText });
+      }
+    }
+
+    if (blocks.length === 0 || (blocks.length === 1 && blocks[0].header === "(期間指定なし)")) {
+      openSplitDateModal();
+      return;
+    }
+
+    const container = document.getElementById('period-list-container');
+    container.innerHTML = "";
+    
+    blocks.forEach((block, index) => {
+      const div = document.createElement('div');
+      div.className = 'period-item';
+      const displayContent = block.content.replace(/【/g, "\n【").trim();
+      div.innerHTML = `
+        <div style="width: 100%; text-align: left;">
+          <div class="period-header" style="font-weight: bold; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px;">${block.header}</div>
+          <div class="period-desc" style="white-space: pre-wrap; font-size: 11px; color: #64748b; margin-top: 5px;">${displayContent}</div>
+        </div>
+      `;
+      div.onclick = () => openWizardForExisting(block);
+      container.appendChild(div);
+    });
+
+    document.getElementById('period-select-modal').style.display = 'flex';
+  }
+
+  function closePeriodSelector() {
+    document.getElementById('period-select-modal').style.display = 'none';
+  }
+
+  function openSplitDateModal() {
+    closePeriodSelector();
+    document.getElementById('change-modal').style.display = 'flex';
+  }
+
+  function closeModal() {
+    document.getElementById('change-modal').style.display = 'none';
+  }
+
+  // --- 既存編集 ---
+  function openWizardForExisting(block) {
+    closePeriodSelector();
+    g_editTargetBlock = block;
+    g_changeDate = block.header; 
+    g_historyText = ""; 
+    g_deletedHistory = [];
+
+    const wizModal = document.getElementById('shift-wizard-modal');
+    wizModal.style.display = 'flex';
+    document.getElementById('wizard-date-display').textContent = block.header;
+
+    initWizardDataFromText(block.content);
+    sortWizardData();
+    renderWizardList();
+    
+    initWizardForm(); 
+    reflectAttributes(block.content); 
+    updateWizardPreview();
+  }
+
+  // --- 新規作成 ---
+  function openShiftWizardNew() {
+    const dateStr = document.getElementById('change-date-input').value; 
+    if (!dateStr) return;
+    closeModal(); 
+
+    const changeDate = new Date(dateStr);
+    const formattedDate = formatDateSlash(changeDate); 
+    const prevDate = new Date(changeDate);
+    prevDate.setDate(prevDate.getDate() - 1);
+    const formattedPrev = formatDateSlash(prevDate); 
+
+    let currentFullText = document.getElementById('ref-saved').textContent; 
+    if (currentFullText === "(未入力)" || currentFullText === "(未作成)") currentFullText = "";
+    
+    if (typeof parseAllBlocks === 'function') {
+      const blocks = parseAllBlocks(currentFullText);
+      if (blocks.length > 0) {
+        const last = blocks[blocks.length - 1];
+        const oldStart = last.header.split(/[～~]/)[0];
+        last.header = `${oldStart}～${formattedPrev}`;
+        g_historyText = blocks.map(b => {
+            let cleanContent = b.content.replace(/【/g, "\n【").replace(/\n\n/g, "\n").trim();
+            return `${b.header}\n${cleanContent}`;
+        }).join("\n\n");
+      } else {
+        g_historyText = currentFullText;
+      }
+    } else {
+      g_historyText = currentFullText;
+    }
+    
+    g_changeDate = formattedDate;
+    g_changeEndDate = ""; // 新規作成のデフォルトリセット
+    g_deletedHistory = [];
+    g_editTargetBlock = null;
+
+    document.getElementById('shift-wizard-modal').style.display = 'flex';
+    document.getElementById('wizard-date-display').textContent = formattedDate + "～2027/03/31";
+
+    initWizardDataFromMain(); 
+    sortWizardData();
+    renderWizardList();
+    initWizardForm();
+    
+    if(g_originalData) {
+       setTimeout(() => {
+         const h = document.getElementById('wiz-holiday');
+         const y = document.getElementById('wiz-yearend');
+         if(h) h.checked = (g_originalData.holiday === "あり" || g_originalData.holiday === "有");
+         if(y) y.checked = (g_originalData.yearEnd === "あり" || g_originalData.yearEnd === "有");
+         updateWizardPreview();
+       }, 0);
+    } else {
+       updateWizardPreview(); 
+    }
+  }
+
+  function closeShiftWizard() {
+    document.getElementById('shift-wizard-modal').style.display = 'none';
+    if (!g_editTargetBlock) {
+       if(typeof resetToOriginal === 'function') resetToOriginal();
+    }
+  }
+
+  // --- データ解析 ---
+  function initWizardDataFromText(text) {
+    g_wizardData = [];
+    const regex = /【(.*?)】\s*([^：:\s]+)(?:[:：]\s*([0-9]{1,2}:[0-9]{2})[～~-]([0-9]{1,2}:[0-9]{2}))?/g;
+    const matches = [...text.matchAll(regex)];
+    matches.forEach(m => {
+       let loc = m[1].replace(/[\(（]?(内科|小児科|皮膚科|整形外科)[\)）]?/g, "").split('/')[0].trim();
+       const freq = m[2];
+       const start = m[3] || "09:00"; 
+       const end = m[4] || "13:00";
+       const dayMatch = freq.match(/[月火水木金土日]/);
+       const day = dayMatch ? dayMatch[0] : "月";
+       g_wizardData.push({ loc, day, freqText: freq, start, end });
+    });
+  }
+
+  function initWizardDataFromMain() {
+    g_wizardData = [];
+    const rows = document.querySelectorAll('#shift-rows .shift-row');
+    rows.forEach(row => {
+      const loc = row.querySelector('.select-loc').value;
+      if (!loc) return;
+      const day = row.querySelector('.select-day').value;
+      const start = row.querySelector('select[name="start"]').value;
+      const end = row.querySelector('select[name="end"]').value;
+      const toggles = row.querySelectorAll('.toggle-btn.active');
+      let freqText = "";
+      let weeks = [];
+      toggles.forEach(t => {
+        if(t.textContent === '毎週') freqText = `毎週${day}曜日`;
+        else weeks.push(t.textContent);
+      });
+      if(!freqText && weeks.length > 0) freqText = `第${weeks.join('・')}${day}曜日`;
+      if(!freqText) freqText = `毎週${day}曜日`;
+      g_wizardData.push({ loc, day, freqText, start, end });
+    });
+  }
+
+  // --- UI構築 (トグルスイッチHTML生成) ---
+  function initWizardForm() {
+    const blockSelect = document.getElementById('wiz-block');
+    if (blockSelect) {
+      blockSelect.innerHTML = '<option value="" disabled selected>地域を選択</option>';
+      if (typeof groupedLocations !== 'undefined') {
+        for (const block in groupedLocations) {
+          blockSelect.innerHTML += `<option value="${block}">${block}</option>`;
+        }
+      }
+    }
+    
+    document.getElementById('wiz-start').innerHTML = generateTimeSelect('09:00');
+    document.getElementById('wiz-end').innerHTML = generateTimeSelect('13:00');
+
+    const container = document.getElementById('wiz-attr-container');
+    if (container) {
+       container.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px dashed #e2e8f0; padding:8px 0;">
+            <span style="font-weight:bold; color:#334155; font-size:13px;">祝日勤務</span>
+            <label class="toggle-switch-sm">
+              <input type="checkbox" id="wiz-holiday" onchange="updateWizardPreview()">
+              <span class="slider-sm"></span>
+            </label>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0;">
+            <span style="font-weight:bold; color:#334155; font-size:13px;">年末年始勤務</span>
+            <label class="toggle-switch-sm">
+              <input type="checkbox" id="wiz-yearend" onchange="updateWizardPreview()">
+              <span class="slider-sm"></span>
+            </label>
+          </div>
+       `;
+    }
+  }
+
+  function updateWizLocationOptions(blockSelect) {
+    const blockName = blockSelect.value;
+    const locSelect = document.getElementById('wiz-loc');
+    locSelect.innerHTML = '<option value="" disabled selected>拠点を選択</option>';
+    if (typeof groupedLocations !== 'undefined') {
+      const locs = groupedLocations[blockName] || [];
+      locs.forEach(loc => {
+        const opt = document.createElement('option');
+        opt.value = loc;
+        opt.textContent = loc;
+        locSelect.appendChild(opt);
+      });
+    }
+    updateWizardPreview();
+  }
+
+  function reflectAttributes(text) {
+    const isHol = text.includes("祝日：勤務あり") || text.includes("祝日：あり");
+    const isYE = text.includes("年末年始：勤務あり") || text.includes("年末年始：あり");
+    
+    setTimeout(() => {
+        const holEl = document.getElementById('wiz-holiday');
+        const yeEl = document.getElementById('wiz-yearend');
+        if(holEl) holEl.checked = isHol;
+        if(yeEl) yeEl.checked = isYE;
+        updateWizardPreview();
+    }, 0);
+  }
+
+  function toggleWizWeek(btn, type) {
+    const parent = document.getElementById('wiz-toggles');
+    const allBtns = parent.querySelectorAll('.toggle-btn');
+    if (type === 'Every') {
+      allBtns.forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    } else {
+      parent.querySelector('.toggle-btn:first-child').classList.remove('active');
+      btn.classList.toggle('active');
+      if(parent.querySelectorAll('.toggle-btn.active').length === 0) parent.querySelector('.toggle-btn:first-child').classList.add('active');
+    }
+    updateWizardPreview();
+  }
+
+  function setWizTime(start, end) {
+    document.getElementById('wiz-start').value = start;
+    document.getElementById('wiz-end').value = end;
+    updateWizardPreview();
+  }
+
+  function addShiftToWizList() {
+    const loc = document.getElementById('wiz-loc').value;
+    if (!loc) { alert("拠点を選択してください"); return; }
+    const day = document.getElementById('wiz-day').value;
+    const start = document.getElementById('wiz-start').value;
+    const end = document.getElementById('wiz-end').value;
+    const toggles = document.querySelectorAll('#wiz-toggles .toggle-btn.active');
+    
+    let freqText = "";
+    let weeks = [];
+    toggles.forEach(t => {
+      if(t.textContent === '毎週') freqText = `毎週${day}曜日`;
+      else weeks.push(t.textContent);
+    });
+    if(!freqText && weeks.length > 0) freqText = `第${weeks.join('・')}${day}曜日`;
+    if(!freqText) freqText = `毎週${day}曜日`;
+    
+    g_wizardData.push({ loc, day, freqText, start, end });
+    sortWizardData();
+    renderWizardList();
+    updateWizardPreview();
+  }
+  
+  function sortWizardData() {
+    const dayOrder = { "月": 1, "火": 2, "水": 3, "木": 4, "金": 5, "土": 6, "日": 7 };
+    g_wizardData.sort((a, b) => {
+      const da = dayOrder[a.day] || 99;
+      const db = dayOrder[b.day] || 99;
+      if (da !== db) return da - db;
+      if (a.start !== b.start) return a.start.localeCompare(b.start);
+      return 0;
+    });
+  }
+
+  function renderWizardList() {
+    const container = document.getElementById('wizard-added-list');
+    container.innerHTML = "";
+    if (g_wizardData.length === 0) {
+      container.innerHTML += '<div style="font-size:11px; color:#94a3b8; text-align:center; padding:10px;">未追加</div>';
+      return;
+    }
+    g_wizardData.forEach((item, idx) => {
+      const div = document.createElement('div');
+      div.className = 'wiz-list-item';
+      div.style.display = "flex";
+      div.style.justifyContent = "space-between";
+      div.style.padding = "6px 12px";
+      div.style.marginBottom = "5px";
+      div.style.background = "#fff";
+      div.style.border = "1px solid #e2e8f0";
+      div.style.borderRadius = "4px";
+      div.style.textAlign = "left";
+      div.innerHTML = `
+        <div class="info" style="font-size:12px;"><b>${item.loc}</b> <span style="color:#64748b; margin-left:5px;">(${item.freqText})</span> ${item.start}-${item.end}</div>
+        <div class="del-btn" style="cursor:pointer; color:#ef4444; font-weight:bold; font-size:16px;" onclick="removeWizItem(${idx})">×</div>
+      `;
+      container.appendChild(div);
+    });
+  }
+
+  function removeWizItem(index) {
+    g_wizardData.splice(index, 1);
+    renderWizardList();
+    updateWizardPreview();
+  }
+
+  function clearWizInputs() { 
+    const bSel = document.getElementById('wiz-block');
+    const lSel = document.getElementById('wiz-loc');
+    if(bSel) bSel.selectedIndex = 0;
+    if(lSel) lSel.innerHTML = '<option value="" disabled selected>拠点を選択</option>';
+  }
+
+  // --- ★プレビュー更新 (終了日修正 ＋ 内科自動付与) ---
+  function updateWizardPreview() {
+    let finalParts = [];
+
+    // 1. 過去履歴
+    if (!g_editTargetBlock && g_historyText) {
+       finalParts.push(g_historyText.trim());
+    }
+
+    // 2. 現在のブロック
+    let currentBlock = "";
+    
+    // ★修正箇所：固定の「2027/03/31」をやめ、指定された終了日を使用する
+    let endDateStr = g_changeEndDate ? g_changeEndDate : "2027/03/31";
+    let headerDate = g_editTargetBlock ? g_editTargetBlock.header : `${g_changeDate}～${endDateStr}`;
+    
+    // 日付ヘッダー（1行目）
+    currentBlock += headerDate + "\n"; 
+
+    // シフト内容（各行独立）
+    if (g_wizardData.length > 0) {
+      const lines = g_wizardData.map(item => {
+        let locText = item.loc;
+        if (typeof currentDoctorDept !== 'undefined' && currentDoctorDept && currentDoctorDept.includes("内科")) {
+          locText += "内科";
+        }
+        return `【${locText}】 ${item.freqText}：${item.start}～${item.end}`;
+      });
+      currentBlock += lines.join("\n");
+    } else {
+      currentBlock += "(シフトなし)";
+    }
+
+    // 属性行（空行を挟んで独立）
+    const holEl = document.getElementById('wiz-holiday');
+    const yeEl = document.getElementById('wiz-yearend');
+    const hol = (holEl && holEl.checked) ? "勤務あり" : "勤務なし";
+    const ye  = (yeEl && yeEl.checked) ? "勤務あり" : "勤務なし";
+    
+    currentBlock += `\n\n（祝日：${hol}／年末年始：${ye}）`;
+
+    finalParts.push(currentBlock);
+
+    // 全体を結合
+    const fullPreview = finalParts.join("\n\n");
+    
+    const previewBox = document.getElementById('wizard-new-preview');
+    if(previewBox) {
+       previewBox.textContent = fullPreview;
+       previewBox.style.whiteSpace = "pre-wrap";
+    }
+    
+    return fullPreview;
+  }
+
+  // --- 保存処理 (★今回修正したメイン箇所) ---
+  function saveFromWizard() {
+    const text = updateWizardPreview();
+    const select = document.getElementById('doctor-select');
+    
+    if (!select || !select.value) {
+      alert("保存エラー: 対象のドクターが選択されていません。");
+      return;
+    }
+    const currentRow = Number(select.value);
+
+    let finalText = text;
+    
+    // 既存ブロックの編集時は、曖昧なreplaceを避けて期間ヘッダーで確実に差し替える
+    if (g_editTargetBlock) {
+      const fullText = document.getElementById('ref-saved').textContent;
+      if (typeof parseAllBlocks === 'function') {
+        const blocks = parseAllBlocks(fullText);
+        const mappedBlocks = blocks.map(b => {
+          if (b.header === g_editTargetBlock.header) {
+            return text.trim();
+          }
+          return b.full;
+        });
+        finalText = mappedBlocks.join("\n\n");
+      } else {
+        // parseAllBlocksがない場合の予備処理
+        finalText = fullText.replace(g_editTargetBlock.full, text.trim());
+      }
+    }
+
+    const holEl = document.getElementById('wiz-holiday');
+    const yeEl = document.getElementById('wiz-yearend');
+    const holiday = (holEl && holEl.checked) ? "有" : "無";
+    const yearend = (yeEl && yeEl.checked) ? "有" : "無";
+
+    const btn = document.querySelector('#shift-wizard-modal .btn-modal-apply');
+    const originalText = btn.textContent;
+    btn.textContent = "保存中...";
+    btn.disabled = true;
+    
+    google.script.run
+      .withSuccessHandler(() => {
+        btn.textContent = originalText;
+        btn.disabled = false;
+        document.getElementById('shift-wizard-modal').style.display = 'none';
+        
+        if(typeof loadDoctorData === 'function') loadDoctorData(currentRow);
+        alert("保存しました。");
+      })
+      .withFailureHandler((e) => { 
+        alert("保存エラー: " + e.message); 
+        btn.textContent = originalText;
+        btn.disabled = false; 
+      })
+      .savePartTimeWizardData(currentRow, finalText, { holiday: holiday, yearend: yearend, yearEnd: yearend });
+  }
+</script>

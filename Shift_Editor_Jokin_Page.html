@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;700&display=swap" rel="stylesheet">
+  <?!= include('Shift_Editor_CSS'); ?>
+  <?!= include('Shift_Editor_Jokin_CSS'); ?>
+</head>
+<body>
+
+  <div id="change-menu" class="menu-overlay">
+    <div class="menu-box">
+      <h3 class="menu-header-title">操作を選択してください</h3>
+      
+      <div class="menu-btn-item" onclick="openAttributeModal()">
+        <span class="menu-title">📄 契約内容を変更</span>
+        <span class="menu-desc">主務、祝日、年末年始、管理医師などの<br>契約条件を変更します。</span>
+      </div>
+
+      <div class="menu-btn-item" onclick="openSplitDateModal()">
+        <span class="menu-title">➕ 勤務を追加・変更</span>
+        <span class="menu-desc">拠点や時間の変更、シフトの追加を行います。<br>（契約期間を区切って更新）</span>
+      </div>
+
+      <button class="btn-modal-cancel" onclick="closeMenu()">閉じる</button>
+    </div>
+  </div>
+
+  <div id="attribute-modal" class="modal-overlay">
+    <div class="modal-box" style="width: 450px; text-align: left;">
+      <div class="modal-title" style="text-align: center;">契約内容（属性）の変更</div>
+      
+      <div class="attr-form-group">
+        <label>主務</label>
+        <input type="text" id="attr-duty" class="modal-input" placeholder="例: 外来、病棟管理">
+      </div>
+      <div class="attr-form-group">
+        <label>管理医師</label>
+        <select id="attr-manager" class="modal-input">
+          <option value="-">-</option>
+          <option value="あり">あり</option>
+          <option value="なし">なし</option>
+        </select>
+      </div>
+      <div class="toggle-row">
+        <span>祝日勤務</span>
+        <label class="toggle-switch-sm">
+          <input type="checkbox" id="attr-holiday">
+          <span class="slider-sm"></span>
+        </label>
+        <span id="label-holiday" class="status-label">なし</span>
+      </div>
+      <div class="toggle-row">
+        <span>年末年始勤務</span>
+        <label class="toggle-switch-sm">
+          <input type="checkbox" id="attr-yearend">
+          <span class="slider-sm"></span>
+        </label>
+        <span id="label-yearend" class="status-label">なし</span>
+      </div>
+
+      <button class="btn-modal-apply" onclick="saveAttributesOnly()">保存して終了</button>
+      <button class="btn-modal-cancel" onclick="closeAttributeModal()">キャンセル</button>
+    </div>
+  </div>
+
+  <div id="change-modal" class="modal-overlay">
+    <div class="modal-box">
+      <div class="modal-title">📅 変更適用日を選択</div>
+      <div style="font-size:13px; color:#64748b; margin-bottom:15px; text-align:left; line-height:1.6;">
+        新しい契約（シフト）が開始される日付を指定してください。<br>
+        これまでの契約は、この前日で区切られます。
+      </div>
+      <input type="date" id="change-date-input" class="modal-input" value="2026-10-01">
+      <button class="btn-modal-apply" onclick="openShiftWizard()">次へ（シフト入力）</button>
+      <button class="btn-modal-cancel" onclick="closeModal()">キャンセル</button>
+    </div>
+  </div>
+
+  <div id="shift-wizard-modal" class="modal-overlay">
+    <div class="modal-box" style="width: 900px; max-width: 95%; text-align: left; padding: 0; overflow: hidden; display: flex; flex-direction: column; height: 80vh;">
+      
+      <div style="padding: 20px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
+        <div>
+          <h3 style="margin:0; color:#1e293b; font-size:18px;">✏️ 新しい勤務シフトの登録</h3>
+          <div style="font-size:12px; color:#64748b; margin-top:4px;">適用開始日: <span id="wizard-date-display" style="font-weight:bold; color:#3b82f6;">--</span></div>
+        </div>
+        <button onclick="closeShiftWizard()" style="background:none; border:none; font-size:24px; color:#94a3b8; cursor:pointer;">×</button>
+      </div>
+
+      <div style="display: flex; flex-grow: 1; overflow: hidden;">
+        <div style="width: 40%; padding: 20px; border-right: 1px solid #e2e8f0; background: #fff; display: flex; flex-direction: column; gap: 10px;">
+          <div style="font-size:12px; font-weight:bold; color:#94a3b8;">現在の契約（参考）</div>
+          <div id="wizard-history-preview" style="flex:1; background:#f1f5f9; padding:10px; border-radius:8px; font-size:11px; white-space:pre-wrap; overflow-y:auto; color:#475569;"></div>
+          
+          <div style="font-size:12px; font-weight:bold; color:#3b82f6; margin-top:10px;">▼ 新しい契約プレビュー</div>
+          <div id="wizard-new-preview" style="flex:1; background:#1e293b; color:#a5f3fc; padding:10px; border-radius:8px; font-size:12px; white-space:pre-wrap; overflow-y:auto; font-family:'Consolas',monospace;"></div>
+        </div>
+
+        <div style="width: 60%; padding: 25px; display: flex; flex-direction: column; gap: 20px; overflow-y: auto;">
+          <div class="wizard-step-box">
+            <label>1. 勤務場所 (拠点)</label>
+            <div style="display:flex; gap:10px;">
+              <select id="wiz-block" class="modal-input" style="width:30%;" onchange="updateWizLocationOptions(this)">
+                <option value="" disabled selected>地域</option>
+              </select>
+              <select id="wiz-loc" class="modal-input" style="width:70%;">
+                <option value="" disabled selected>拠点を選択</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="wizard-step-box">
+            <label>2. 曜日・頻度</label>
+            <div style="display:flex; gap:10px;">
+              <select id="wiz-day" class="modal-input" style="width:100px;">
+                <option value="月">月曜</option>
+                <option value="火">火曜</option>
+                <option value="水">水曜</option>
+                <option value="木">木曜</option>
+                <option value="金">金曜</option>
+                <option value="土">土曜</option>
+                <option value="日">日曜</option>
+              </select>
+              <div class="week-toggles" id="wiz-toggles" style="flex-grow:1;">
+                <span class="toggle-btn active" onclick="toggleWizWeek(this, 'Every')">毎週</span>
+                <span class="toggle-btn" onclick="toggleWizWeek(this, '1')">1</span>
+                <span class="toggle-btn" onclick="toggleWizWeek(this, '2')">2</span>
+                <span class="toggle-btn" onclick="toggleWizWeek(this, '3')">3</span>
+                <span class="toggle-btn" onclick="toggleWizWeek(this, '4')">4</span>
+                <span class="toggle-btn" onclick="toggleWizWeek(this, '5')">5</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="wizard-step-box">
+            <label>3. 勤務時間</label>
+            <div style="display:flex; gap:10px; align-items:center;">
+              <select id="wiz-start" class="modal-input"></select>
+              <span>～</span>
+              <select id="wiz-end" class="modal-input"></select>
+            </div>
+            <div class="shortcut-area" style="margin-top:8px; justify-content:flex-start;">
+              <span class="btn-short" onclick="setWizTime('09:00','13:00')">AM</span>
+              <span class="btn-short" onclick="setWizTime('14:00','18:00')">PM</span>
+              <span class="btn-short" onclick="setWizTime('09:00','18:00')">日勤</span>
+              <span class="btn-short" onclick="setWizTime('09:00','21:00')">Full</span>
+            </div>
+          </div>
+
+          <button class="btn-add-wiz" onclick="addShiftFromWizard()">⬇ このシフトを追加する</button>
+
+          <div style="margin-top:10px; border-top:1px solid #e2e8f0; padding-top:10px;">
+            <div style="font-size:12px; font-weight:bold; color:#64748b; margin-bottom:5px;">登録予定のシフト</div>
+            <div id="wizard-added-list" style="min-height:80px; max-height:120px; overflow-y:auto; border:1px solid #cbd5e1; border-radius:8px; background:#f8fafc; padding:10px;">
+              <div style="font-size:12px; color:#94a3b8; text-align:center;">(まだ追加されていません)</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style="padding: 20px; border-top: 1px solid #e2e8f0; text-align: right; background: #fff;">
+        <button class="btn-modal-apply" onclick="saveFromWizard()" style="width:250px; font-size:16px;">確定して保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="header">
+    <div class="header-left">
+      <div class="btn-back" onclick="goBack()">◀ 戻る</div>
+      <div class="doctor-select-container">
+        <input type="text" id="search-box" placeholder="🔍 名前で検索..." onkeyup="filterDoctors()">
+        <select id="doctor-select" onchange="changeDoctor(this.value)">
+          <option value="" disabled selected>読み込み中...</option>
+        </select>
+        <span id="status-msg" style="color:#64748b; font-size:11px; font-weight:bold; white-space:nowrap;"></span>
+      </div>
+    </div>
+    <div class="header-right"></div>
+  </div>
+
+  <div class="main">
+    <div class="col col-left">
+      <div class="col-title"><span>👤</span> 医師情報</div>
+      <div class="ref-card" id="profile-card">
+        <div class="profile-item"><span class="profile-label">専門科</span><span class="profile-val" id="prof-spec">--</span></div>
+        <div class="profile-item"><span class="profile-label">入職日</span><span class="profile-val" id="prof-join">--</span></div>
+        <div class="profile-item"><span class="profile-label">主務</span><span class="profile-val" id="prof-duty">--</span></div>
+        <div class="profile-item"><span class="profile-label">管理医師</span><span class="profile-val" id="prof-manager">--</span></div>
+        <div style="border-top:1px dashed #cbd5e1; margin:10px 0;"></div>
+        <div class="profile-item"><span class="profile-label">祝日</span><span class="profile-val" id="prof-holiday">--</span></div>
+        <div class="profile-item"><span class="profile-label">年末年始</span><span class="profile-val" id="prof-yearend">--</span></div>
+        <div class="profile-item" style="border-bottom:none;"><span class="profile-label">週労働</span><span class="profile-val" style="font-size:16px; color:#3b82f6;" id="prof-hours">--</span></div>
+      </div>
+      <div class="col-title" style="margin-top:20px;">
+        <span>💾</span> <span id="label-saved-title">現在の保存内容</span>
+      </div>
+      <div id="ref-saved" class="ref-card" style="background:#fffbeb; border-color:#fcd34d; font-size:11px; white-space:pre-wrap; max-height:300px; overflow-y:auto;"></div>
+    </div>
+
+    <div class="col col-center">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
+        <div class="col-title" style="border:none; margin:0;">✏️ 契約シフト</div>
+        <div style="display:flex; gap:10px;">
+          <button class="btn-reset" onclick="resetToOriginal()">↺ もとに戻す</button>
+          <button class="btn-copy-last" onclick="openMenu()" style="width:auto; background:#fee2e2; border-color:#fca5a5; color:#b91c1c; padding: 10px 20px; margin:0;">⚙️ メニューを開く</button>
+        </div>
+      </div>
+      <div id="shift-rows"></div>
+      <div class="btn-add" onclick="addShiftRow()">＋ シフト枠を追加</div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div class="calc-info-container">
+      <div class="calc-info" id="calc-days">週 0 枠</div>
+      <div class="calc-info" id="calc-hours">実働 0.0 h</div>
+    </div>
+    <div class="footer-right-group">
+      <div class="preview-wrapper-inner">
+        <div class="mini-preview-label">Preview (保存される内容) ▶</div>
+        <div id="preview-box" class="preview-container-mini"></div>
+      </div>
+      <button id="save-btn" class="btn-save" onclick="saveAndNext()">確定して保存 (Enter)</button>
+    </div>
+  </div>
+
+  <?!= include('Shift_Editor_Jokin_JS_Utils'); ?>
+  <?!= include('Shift_Editor_Jokin_JS_Logic'); ?>
+  <?!= include('Shift_Editor_Jokin_JS_Main'); ?>
+</body>
+</html>
